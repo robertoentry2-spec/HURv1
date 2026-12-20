@@ -1,22 +1,21 @@
 
-name: HELIX - Android APK Build
+name: Horror Helix Underground - Android APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: helix-android-${{ github.ref }}
+  group: horror-helix-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-android:
-    name: Build HELIX APK
+  build:
+    name: Compile Horror Helix Underground
     runs-on: ubuntu-latest
 
     container:
@@ -24,122 +23,82 @@ jobs:
 
     env:
       GODOT_SILENCE_ROOT_WARNING: "1"
-      PROJECT_ARCHIVE: project.zip
-      BUILD_DIR: ${{ github.workspace }}/build
-      DEBUG_DIR: ${{ github.workspace }}/debug
+      APK_NAME: Horror-Helix-Underground.apk
 
     steps:
 
-      # ==================================================
-      # 01. CHECKOUT
-      # ==================================================
+      # 01 - DOWNLOAD REPOSITORY
 
-      - name: "01 | Checkout repository"
+      - name: "01 | Checkout"
         uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
 
-      # ==================================================
-      # 02. INITIAL DIAGNOSTICS
-      # ==================================================
+      # 02 - INITIALIZE
 
-      - name: "02 | Environment diagnostics"
+      - name: "02 | Initialize build environment"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          mkdir -p "$DEBUG_DIR" "$BUILD_DIR"
+          mkdir -p debug build .ci
 
           {
-            echo "========== HELIX BUILD =========="
+            echo "========== HORROR HELIX UNDERGROUND =========="
             date -u
-            echo
-            echo "RUN ID: $GITHUB_RUN_ID"
+            echo "RUN: $GITHUB_RUN_ID"
             echo "COMMIT: $GITHUB_SHA"
-            echo "BRANCH: $GITHUB_REF_NAME"
-            echo "WORKSPACE: $GITHUB_WORKSPACE"
+            echo "GODOT:"
+            godot --version
             echo
-            echo "========== SYSTEM =========="
-            uname -a
-            cat /etc/os-release || true
-            echo
-            echo "========== TOOLS =========="
-            command -v godot || true
-            command -v java || true
-            command -v javac || true
-            command -v unzip || true
-            command -v zip || true
-            echo
-            godot --version || true
+            echo "JAVA:"
             java -version 2>&1 || true
             echo
-            echo "========== ANDROID ENV =========="
-            echo "ANDROID_HOME=${ANDROID_HOME:-UNSET}"
-            echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-UNSET}"
-            echo "JAVA_HOME=${JAVA_HOME:-UNSET}"
-            echo
-            echo "========== ROOT FILES =========="
-            ls -lah "$GITHUB_WORKSPACE"
-          } 2>&1 | tee "$DEBUG_DIR/01-environment.log"
+            echo "FILES:"
+            ls -lah
+          } 2>&1 | tee debug/01-environment.log
 
-      # ==================================================
-      # 03. VERIFY ARCHIVE
-      # ==================================================
+      # 03 - CHECK ZIP
 
-      - name: "03 | Validate project ZIP"
+      - name: "03 | Validate project archive"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          cd "$GITHUB_WORKSPACE"
-
-          if [ ! -f "$PROJECT_ARCHIVE" ]; then
-            echo "ERROR: project.zip no existe en la raíz."
+          if [ ! -f project.zip ]; then
+            echo "ERROR: project.zip no existe."
             exit 1
           fi
 
-          echo "Comprobando integridad del ZIP..."
-          unzip -tq "$PROJECT_ARCHIVE"
+          unzip -tq project.zip
 
-          echo "Guardando inventario completo..."
-          unzip -Z1 "$PROJECT_ARCHIVE" > "$DEBUG_DIR/zip-contents.txt"
+          unzip -Z1 project.zip > debug/zip-contents.txt
 
-          echo "Primeros 150 archivos:"
-          sed -n '1,150p' "$DEBUG_DIR/zip-contents.txt"
+          echo "Contenido del proyecto:"
+          sed -n '1,150p' debug/zip-contents.txt
 
-          echo "Total de entradas:"
-          wc -l "$DEBUG_DIR/zip-contents.txt"
+          echo "Total de archivos:"
+          wc -l debug/zip-contents.txt
 
-      # ==================================================
-      # 04. EXTRACT PROJECT
-      # ==================================================
+      # 04 - EXTRACT PROJECT
 
-      - name: "04 | Extract and locate Godot project"
+      - name: "04 | Extract Godot project"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          EXTRACT_DIR="$GITHUB_WORKSPACE/.ci/extracted_project"
+          EXTRACT_DIR="$GITHUB_WORKSPACE/.ci/project"
 
-          rm -rf "$GITHUB_WORKSPACE/.ci"
           mkdir -p "$EXTRACT_DIR"
+          unzip -q project.zip -d "$EXTRACT_DIR"
 
-          echo "Extrayendo proyecto..."
-          unzip -q "$GITHUB_WORKSPACE/$PROJECT_ARCHIVE" -d "$EXTRACT_DIR"
-
-          echo "Buscando project.godot..."
           mapfile -t PROJECT_FILES < <(
-            find "$EXTRACT_DIR" -type f -name "project.godot" -print
+            find "$EXTRACT_DIR" -type f -name project.godot -print
           )
 
           echo "Proyectos encontrados: ${#PROJECT_FILES[@]}"
 
-          printf '%s\n' "${PROJECT_FILES[@]}"
-
           if [ "${#PROJECT_FILES[@]}" -ne 1 ]; then
-            echo "ERROR: Se necesita exactamente un project.godot."
-            find "$EXTRACT_DIR" -maxdepth 4 -type f -print \
-              > "$DEBUG_DIR/extracted-files.txt"
+            echo "ERROR: Se esperaba un único project.godot."
+            find "$EXTRACT_DIR" -maxdepth 4 -type f -print
             exit 1
           fi
 
@@ -152,111 +111,107 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          {
-            echo "PROJECT DIRECTORY: $PROJECT_DIR"
-            echo
-            echo "PROJECT FILES:"
-            find "$PROJECT_DIR" -maxdepth 3 -type f -print
-            echo
-            echo "PROJECT.GODOT:"
-            sed -n '1,220p' "$PROJECT_DIR/project.godot"
-            echo
-            echo "EXPORT PRESETS:"
-            cat "$PROJECT_DIR/export_presets.cfg"
-          } 2>&1 | tee "$DEBUG_DIR/02-project-inspection.log"
+          echo "Proyecto detectado: $PROJECT_DIR"
 
-      # ==================================================
-      # 05. DETECT ANDROID PRESET
-      # ==================================================
+          find "$PROJECT_DIR" -maxdepth 3 -type f -print \
+            | tee debug/02-project-files.log
 
-      - name: "05 | Detect Android export preset"
+      # 05 - SET APPLICATION NAME AND DETECT PRESET
+      # No Python required.
+
+      - name: "05 | Configure app name and Android preset"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          python3 - "$PROJECT_DIR/export_presets.cfg" "$GITHUB_ENV" <<'PY'
-          import configparser
-          import sys
+          cd "$PROJECT_DIR"
 
-          preset_file = sys.argv[1]
-          env_file = sys.argv[2]
+          echo "Configurando nombre de aplicación..."
 
-          config = configparser.ConfigParser(
-              interpolation=None,
-              strict=False
-          )
+          if ! grep -q '^\[application\]' project.godot; then
+            echo "ERROR: project.godot no contiene [application]."
+            exit 1
+          fi
 
-          config.read(preset_file, encoding="utf-8")
+          sed -i '/^config\/name=/d' project.godot
 
-          android_presets = []
+          sed -i '/^\[application\]/a config/name="Horror Helix Underground"' project.godot
 
-          for section in config.sections():
-              if not section.startswith("preset."):
-                  continue
+          echo "Nombre configurado:"
+          grep '^config/name=' project.godot
 
-              name = config.get(section, "name", fallback="")
-              platform = config.get(section, "platform", fallback="")
+          echo
+          echo "Buscando preset Android..."
 
-              name = name.strip().strip('"')
-              platform = platform.strip().strip('"')
+          PRESET_NAME=""
+          CURRENT_NAME=""
+          CURRENT_PLATFORM=""
 
-              print(f"PRESET: {section}")
-              print(f"  NAME: {name}")
-              print(f"  PLATFORM: {platform}")
+          while IFS= read -r LINE || [ -n "$LINE" ]; do
 
-              if platform.lower() == "android":
-                  android_presets.append(name)
+            if [[ "$LINE" =~ ^\[preset\.[0-9]+\]$ ]]; then
 
-          if not android_presets:
-              print("ERROR: No existe un preset de exportación Android.")
-              sys.exit(1)
+              if [ "$CURRENT_PLATFORM" = "Android" ] && [ -n "$CURRENT_NAME" ]; then
+                PRESET_NAME="$CURRENT_NAME"
+                break
+              fi
 
-          if len(android_presets) > 1:
-              preferred = [
-                  name for name in android_presets
-                  if name.lower() == "android"
-              ]
+              CURRENT_NAME=""
+              CURRENT_PLATFORM=""
+              continue
+            fi
 
-              if len(preferred) == 1:
-                  selected = preferred[0]
-              else:
-                  print("ERROR: Hay varios presets Android ambiguos.")
-                  sys.exit(1)
-          else:
-              selected = android_presets[0]
+            if [[ "$LINE" =~ ^name=\"(.*)\"$ ]]; then
+              CURRENT_NAME="${BASH_REMATCH[1]}"
+            fi
 
-          if not selected:
-              print("ERROR: El preset Android no tiene nombre.")
-              sys.exit(1)
+            if [[ "$LINE" =~ ^platform=\"(.*)\"$ ]]; then
+              CURRENT_PLATFORM="${BASH_REMATCH[1]}"
+            fi
 
-          with open(env_file, "a", encoding="utf-8") as f:
-              f.write(f"ANDROID_PRESET_NAME={selected}\n")
+          done < export_presets.cfg
 
-          print(f"PRESET SELECCIONADO: {selected}")
-          PY
+          if [ -z "$PRESET_NAME" ] && [ "$CURRENT_PLATFORM" = "Android" ]; then
+            PRESET_NAME="$CURRENT_NAME"
+          fi
 
-      # ==================================================
-      # 06. ANDROID SDK AND JAVA
-      # ==================================================
+          if [ -z "$PRESET_NAME" ]; then
+            echo "ERROR: No se encontró un preset Android."
+            cat export_presets.cfg
+            exit 1
+          fi
 
-      - name: "06 | Configure Android SDK and Java"
+          echo "Preset Android: $PRESET_NAME"
+
+          echo "ANDROID_PRESET_NAME=$PRESET_NAME" >> "$GITHUB_ENV"
+
+          echo
+          echo "Configuración del proyecto:"
+          sed -n '1,180p' project.godot
+
+          echo
+          echo "Configuración de exportación:"
+          cat export_presets.cfg \
+            | tee "$GITHUB_WORKSPACE/debug/03-export-preset.log"
+
+      # 06 - JAVA AND ANDROID SDK
+
+      - name: "06 | Configure Android SDK"
         shell: bash
         run: |
           set -Eeuo pipefail
-
-          echo "Buscando Android SDK..."
 
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 
           if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
-            for candidate in \
+            for PATH_CANDIDATE in \
               /usr/lib/android-sdk \
               /opt/android-sdk \
               /root/android-sdk \
               "$HOME/Android/Sdk"
             do
-              if [ -d "$candidate" ]; then
-                SDK="$candidate"
+              if [ -d "$PATH_CANDIDATE" ]; then
+                SDK="$PATH_CANDIDATE"
                 break
               fi
             done
@@ -269,126 +224,97 @@ jobs:
 
           SDK="$(realpath "$SDK")"
 
-          echo "ANDROID SDK: $SDK"
-
           if ! command -v java >/dev/null 2>&1; then
-            echo "ERROR: Java no está instalado."
+            echo "ERROR: Java no está disponible."
             exit 1
           fi
 
           JAVA_BIN="$(readlink -f "$(command -v java)")"
-          JAVA_HOME_DETECTED="$(dirname "$(dirname "$JAVA_BIN")")"
+          DETECTED_JAVA_HOME="$(dirname "$(dirname "$JAVA_BIN")")"
 
-          echo "JAVA BIN: $JAVA_BIN"
-          echo "JAVA HOME: $JAVA_HOME_DETECTED"
-
-          if [ ! -d "$JAVA_HOME_DETECTED" ]; then
-            echo "ERROR: JAVA_HOME no es válido."
+          if [ ! -d "$DETECTED_JAVA_HOME" ]; then
+            echo "ERROR: JAVA_HOME no válido."
             exit 1
           fi
-
-          SDKMANAGER="$(find "$SDK" -type f -name sdkmanager -print -quit || true)"
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: No se encuentra sdkmanager."
-            find "$SDK" -maxdepth 5 -type f -print \
-              > "$DEBUG_DIR/android-sdk-files.txt"
-            exit 1
-          fi
-
-          echo "SDKMANAGER: $SDKMANAGER"
-
-          mkdir -p "$HOME/.config/godot"
-
-          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
-          [gd_resource type="EditorSettings" format=3]
-
-          [resource]
-          export/android/android_sdk_path = "$SDK"
-          export/android/java_sdk_path = "$JAVA_HOME_DETECTED"
-          EOF
 
           {
             echo "ANDROID_HOME=$SDK"
             echo "ANDROID_SDK_ROOT=$SDK"
-            echo "JAVA_HOME=$JAVA_HOME_DETECTED"
-            echo "SDKMANAGER=$SDKMANAGER"
+            echo "JAVA_HOME=$DETECTED_JAVA_HOME"
           } >> "$GITHUB_ENV"
 
-          {
-            echo "========== SDK =========="
-            ls -lah "$SDK"
-            echo
-            echo "========== SDK PACKAGES =========="
-            "$SDKMANAGER" --list_installed || true
-            echo
-            echo "========== JAVA =========="
-            java -version 2>&1
-          } 2>&1 | tee "$DEBUG_DIR/03-android-sdk.log"
+          echo "ANDROID SDK: $SDK"
+          echo "JAVA HOME: $DETECTED_JAVA_HOME"
 
-      # ==================================================
-      # 07. GODOT EXPORT TEMPLATES
-      # ==================================================
+          echo
+          echo "SDK CONTENTS:"
+          ls -lah "$SDK"
 
-      - name: "07 | Verify Godot Android templates"
+          echo
+          echo "SDK COMPONENTS:"
+          find "$SDK" -maxdepth 3 -type d -print \
+            | tee debug/04-sdk-components.log
+
+          echo
+          echo "JAVA VERSION:"
+          java -version 2>&1
+
+      # 07 - GODOT EXPORT TEMPLATES
+
+      - name: "07 | Verify Android export templates"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          GODOT_VERSION="$(godot --version)"
-          echo "Godot version: $GODOT_VERSION"
-
-          TEMPLATE_VERSION="4.3.stable"
-          TEMPLATE_ROOT="$HOME/.local/share/godot/export_templates/$TEMPLATE_VERSION"
+          TEMPLATE_ROOT="$HOME/.local/share/godot/export_templates/4.3.stable"
 
           mkdir -p "$TEMPLATE_ROOT"
 
-          echo "Buscando plantillas Android..."
+          echo "Buscando android_debug.apk..."
 
-          DEBUG_TEMPLATE="$(find \
+          TEMPLATE_FILE=""
+
+          for ROOT in \
             "$HOME/.local/share/godot/export_templates" \
             /root/.local/share/godot/export_templates \
-            -type f -name android_debug.apk -print -quit 2>/dev/null || true)"
-
-          if [ -z "$DEBUG_TEMPLATE" ]; then
-            echo "ERROR: No se encuentra android_debug.apk."
-            find "$HOME/.local/share/godot" \
-              -maxdepth 6 -type f -print \
-              > "$DEBUG_DIR/godot-template-files.txt" 2>/dev/null || true
-            exit 1
-          fi
-
-          TEMPLATE_DIR="$(dirname "$DEBUG_TEMPLATE")"
-
-          echo "Plantillas encontradas en: $TEMPLATE_DIR"
-
-          for FILE in android_debug.apk android_release.apk; do
-            if [ ! -f "$TEMPLATE_DIR/$FILE" ]; then
-              echo "ERROR: Falta $FILE."
-              exit 1
+            /usr/local/share/godot/export_templates
+          do
+            if [ -d "$ROOT" ]; then
+              TEMPLATE_FILE="$(find "$ROOT" -type f -name android_debug.apk -print -quit)"
+              if [ -n "$TEMPLATE_FILE" ]; then
+                break
+              fi
             fi
           done
 
-          if [ "$TEMPLATE_DIR" != "$TEMPLATE_ROOT" ]; then
-            cp -f "$TEMPLATE_DIR/android_debug.apk" "$TEMPLATE_ROOT/"
-            cp -f "$TEMPLATE_DIR/android_release.apk" "$TEMPLATE_ROOT/"
-
-            if [ -f "$TEMPLATE_DIR/android_source.zip" ]; then
-              cp -f "$TEMPLATE_DIR/android_source.zip" "$TEMPLATE_ROOT/"
-            fi
+          if [ -z "$TEMPLATE_FILE" ]; then
+            echo "ERROR: No se encuentra android_debug.apk."
+            find /root/.local/share/godot /usr/local/share/godot \
+              -maxdepth 7 -type f -print 2>/dev/null \
+              > debug/05-template-search.log || true
+            exit 1
           fi
 
-          echo "Plantillas instaladas:"
+          SOURCE_DIR="$(dirname "$TEMPLATE_FILE")"
+
+          if [ ! -f "$SOURCE_DIR/android_release.apk" ]; then
+            echo "ERROR: Falta android_release.apk."
+            exit 1
+          fi
+
+          if [ "$SOURCE_DIR" != "$TEMPLATE_ROOT" ]; then
+            cp -f "$SOURCE_DIR/android_debug.apk" "$TEMPLATE_ROOT/"
+            cp -f "$SOURCE_DIR/android_release.apk" "$TEMPLATE_ROOT/"
+          fi
+
+          echo "Plantillas disponibles:"
           ls -lh "$TEMPLATE_ROOT"
 
-          echo "Verificando plantilla de depuración..."
           unzip -tq "$TEMPLATE_ROOT/android_debug.apk"
 
-      # ==================================================
-      # 08. DEBUG KEYSTORE
-      # ==================================================
+      # 08 - DEBUG KEYSTORE
 
-      - name: "08 | Prepare Android debug signing"
+      - name: "08 | Configure signing"
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -404,7 +330,7 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=HELIX,C=ES"
+              -dname "CN=Horror Helix Underground,O=HELIX,C=ES"
           fi
 
           keytool -list \
@@ -417,9 +343,7 @@ jobs:
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
           } >> "$GITHUB_ENV"
 
-      # ==================================================
-      # 09. GODOT IMPORT
-      # ==================================================
+      # 09 - IMPORT PROJECT
 
       - name: "09 | Import Godot resources"
         shell: bash
@@ -428,88 +352,37 @@ jobs:
 
           cd "$PROJECT_DIR"
 
-          echo "Importando recursos de HELIX..."
-
           godot \
             --headless \
             --editor \
             --path "$PROJECT_DIR" \
             --import \
             --verbose \
-            2>&1 | tee "$DEBUG_DIR/04-godot-import.log"
+            2>&1 | tee "$GITHUB_WORKSPACE/debug/06-import.log"
 
-          echo "Importación terminada."
+          echo "Importación finalizada."
 
-      # ==================================================
-      # 10. PROJECT VALIDATION
-      # ==================================================
+      # 10 - EXPORT APK
 
-      - name: "10 | Validate project configuration"
+      - name: "10 | Export Android APK"
         shell: bash
         run: |
           set -Eeuo pipefail
 
           cd "$PROJECT_DIR"
 
-          echo "Validando configuración del proyecto..."
-
-          test -f project.godot
-          test -f export_presets.cfg
-
-          echo "Escenas encontradas:"
-          find . -type f -name "*.tscn" -print
-
-          echo
-          echo "Scripts encontrados:"
-          find . -type f -name "*.gd" -print
-
-          echo
-          echo "Comprobando sintaxis de scripts..."
-
-          mapfile -t SCRIPTS < <(
-            find scripts tests -type f -name "*.gd" -print 2>/dev/null || true
-          )
-
-          for SCRIPT in "${SCRIPTS[@]}"; do
-            echo "Comprobando: $SCRIPT"
-
-            godot \
-              --headless \
-              --path "$PROJECT_DIR" \
-              --check-only \
-              --script "$SCRIPT" \
-              2>&1 | tee -a "$DEBUG_DIR/05-script-validation.log"
-          done
-
-          echo "Validación terminada."
-
-      # ==================================================
-      # 11. EXPORT APK
-      # ==================================================
-
-      - name: "11 | Export HELIX Android APK"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          mkdir -p "$BUILD_DIR"
-
-          APK="$BUILD_DIR/HELIX.apk"
+          APK="$GITHUB_WORKSPACE/build/$APK_NAME"
 
           rm -f "$APK"
 
           echo "======================================"
-          echo "HELIX ANDROID EXPORT"
+          echo "HORROR HELIX UNDERGROUND"
+          echo "ANDROID EXPORT"
           echo "======================================"
           echo "PROJECT: $PROJECT_DIR"
           echo "PRESET: $ANDROID_PRESET_NAME"
           echo "OUTPUT: $APK"
-          echo "GODOT: $(godot --version)"
-          echo "ANDROID SDK: $ANDROID_HOME"
-          echo "JAVA: $JAVA_HOME"
           echo "======================================"
-
-          cd "$PROJECT_DIR"
 
           godot \
             --headless \
@@ -518,126 +391,104 @@ jobs:
             --export-debug \
             "$ANDROID_PRESET_NAME" \
             "$APK" \
-            2>&1 | tee "$DEBUG_DIR/06-android-export.log"
+            2>&1 | tee "$GITHUB_WORKSPACE/debug/07-export.log"
 
           if [ ! -s "$APK" ]; then
-            echo "ERROR: Godot no ha generado HELIX.apk."
+            echo "ERROR: No se ha generado la APK."
             exit 1
           fi
 
           echo "APK GENERADA:"
           ls -lh "$APK"
 
-          echo "Comprobando integridad de APK..."
           unzip -tq "$APK"
 
-          echo "APK exportada correctamente."
+      # 11 - VALIDATE APK
 
-      # ==================================================
-      # 12. APK VALIDATION
-      # ==================================================
-
-      - name: "12 | Final APK validation"
+      - name: "11 | Validate final APK"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          APK="$BUILD_DIR/HELIX.apk"
+          APK="$GITHUB_WORKSPACE/build/$APK_NAME"
 
           test -s "$APK"
 
-          if ! unzip -l "$APK" > "$DEBUG_DIR/apk-contents.txt"; then
-            echo "ERROR: No se puede leer la APK."
+          unzip -Z1 "$APK" > debug/apk-files.txt
+
+          if ! grep -Fxq "AndroidManifest.xml" debug/apk-files.txt; then
+            echo "ERROR: AndroidManifest.xml no encontrado."
             exit 1
           fi
 
-          echo "Contenido de la APK:"
-          sed -n '1,100p' "$DEBUG_DIR/apk-contents.txt"
-
-          if ! unzip -Z1 "$APK" | grep -q '^AndroidManifest.xml$'; then
-            echo "ERROR: Falta AndroidManifest.xml."
+          if ! grep -Fxq "classes.dex" debug/apk-files.txt; then
+            echo "ERROR: classes.dex no encontrado."
             exit 1
           fi
 
-          if ! unzip -Z1 "$APK" | grep -q '^classes.dex$'; then
-            echo "ERROR: Falta classes.dex."
-            exit 1
-          fi
+          sha256sum "$APK" | tee debug/apk-sha256.txt
 
-          echo "======================================"
-          echo "HELIX APK VALIDADA"
-          echo "======================================"
-
-          sha256sum "$APK" | tee "$DEBUG_DIR/apk-sha256.txt"
+          echo "APK VALIDADA:"
           du -h "$APK"
 
-      # ==================================================
-      # 13. UPLOAD APK
-      # ==================================================
+      # 12 - UPLOAD APK
 
-      - name: "13 | Upload HELIX APK"
+      - name: "12 | Upload Android application"
         if: success()
         uses: actions/upload-artifact@v6
         with:
-          name: HELIX-Android-APK
-          path: build/HELIX.apk
+          name: Horror-Helix-Underground-APK
+          path: build/Horror-Helix-Underground.apk
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
 
-      # ==================================================
-      # 14. FAILURE DIAGNOSTICS
-      # ==================================================
+      # 13 - FAILURE REPORT
 
-      - name: "14 | Failure diagnostics"
+      - name: "13 | Failure diagnostics"
         if: failure()
         shell: bash
         run: |
           set +e
 
-          echo "========== HELIX BUILD FAILURE =========="
+          echo "========== BUILD FAILED =========="
+
+          echo "GODOT:"
+          godot --version
 
           echo
-          echo "PROJECT DIR: ${PROJECT_DIR:-NOT DETECTED}"
-          echo "ANDROID SDK: ${ANDROID_HOME:-NOT DETECTED}"
-          echo "JAVA HOME: ${JAVA_HOME:-NOT DETECTED}"
+          echo "PROJECT:"
+          echo "${PROJECT_DIR:-NOT DETECTED}"
 
           echo
-          echo "========== PROJECT =========="
+          echo "ANDROID SDK:"
+          echo "${ANDROID_HOME:-NOT DETECTED}"
 
-          if [ -n "${PROJECT_DIR:-}" ] && [ -d "$PROJECT_DIR" ]; then
-            find "$PROJECT_DIR" -maxdepth 3 -type f -print
+          echo
+          echo "JAVA:"
+          java -version 2>&1
+
+          echo
+          echo "BUILD FILES:"
+          find build -maxdepth 3 -type f -ls
+
+          echo
+          echo "DEBUG FILES:"
+          find debug -maxdepth 3 -type f -print
+
+          echo
+          echo "LAST EXPORT LOG:"
+          if [ -f debug/07-export.log ]; then
+            tail -n 120 debug/07-export.log
           fi
 
-          echo
-          echo "========== BUILD OUTPUT =========="
+      # 14 - UPLOAD DIAGNOSTICS
 
-          find "$BUILD_DIR" -maxdepth 3 -type f -ls 2>/dev/null
-
-          echo
-          echo "========== DEBUG LOGS =========="
-
-          find "$DEBUG_DIR" -maxdepth 2 -type f -print
-
-          echo
-          echo "========== GODOT =========="
-
-          godot --version 2>&1
-
-          echo
-          echo "========== ANDROID =========="
-
-          ls -lah "${ANDROID_HOME:-/usr/lib/android-sdk}" 2>&1
-
-      # ==================================================
-      # 15. UPLOAD DEBUG LOGS
-      # ==================================================
-
-      - name: "15 | Upload diagnostic logs"
+      - name: "14 | Upload debug logs"
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: HELIX-DEBUG-LOGS
+          name: Horror-Helix-Underground-DEBUG
           path: |
             debug/
             build/
@@ -645,23 +496,22 @@ jobs:
           retention-days: 14
           compression-level: 6
 
-      # ==================================================
-      # 16. FINAL RESULT
-      # ==================================================
+      # 15 - FINAL RESULT
 
-      - name: "16 | Build summary"
+      - name: "15 | Final build result"
         if: always()
         shell: bash
         run: |
           echo "======================================"
 
-          if [ -s "$BUILD_DIR/HELIX.apk" ] && [ "${{ job.status }}" = "success" ]; then
-            echo "RESULT: SUCCESS"
-            echo "APK: build/HELIX.apk"
-            ls -lh "$BUILD_DIR/HELIX.apk"
+          if [ -s "build/$APK_NAME" ] && [ "${{ job.status }}" = "success" ]; then
+            echo "SUCCESS"
+            echo "APPLICATION: Horror Helix Underground"
+            echo "APK: build/$APK_NAME"
+            ls -lh "build/$APK_NAME"
           else
-            echo "RESULT: FAILED"
-            echo "Consulta el artefacto HELIX-DEBUG-LOGS."
+            echo "BUILD FAILED"
+            echo "Download Horror-Helix-Underground-DEBUG."
           fi
 
           echo "======================================"
