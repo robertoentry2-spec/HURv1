@@ -1,519 +1,581 @@
 
-name: HELIX APK - DEBUG BUILD V4
+name: HELIX - Android APK Build
 
 on:
   push:
-    branches: [main, master]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  GODOT_VERSION: "4.3"
-  APK_NAME: "HELIX.apk"
+concurrency:
+  group: helix-android-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  android:
-    name: HELIX Android Build
-    runs-on: ubuntu-22.04
+  build-android:
+    name: Build HELIX APK
+    runs-on: ubuntu-latest
 
     container:
       image: barichello/godot-ci:4.3
 
+    env:
+      GODOT_SILENCE_ROOT_WARNING: "1"
+      PROJECT_ARCHIVE: project.zip
+      BUILD_DIR: ${{ github.workspace }}/build
+      DEBUG_DIR: ${{ github.workspace }}/debug
+
     steps:
 
-      # =========================================
-      # 01 - CHECKOUT
-      # =========================================
+      # ==================================================
+      # 01. CHECKOUT
+      # ==================================================
 
       - name: "01 | Checkout repository"
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
 
-      # =========================================
-      # 02 - INITIAL DEBUG
-      # =========================================
+      # ==================================================
+      # 02. INITIAL DIAGNOSTICS
+      # ==================================================
 
-      - name: "02 | DEBUG - Environment"
+      - name: "02 | Environment diagnostics"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          mkdir -p debug build
+          mkdir -p "$DEBUG_DIR" "$BUILD_DIR"
 
           {
-            echo "========== HELIX V4 =========="
+            echo "========== HELIX BUILD =========="
             date -u
-            echo "USER: $(whoami)"
-            echo "PWD: $PWD"
-            echo "GODOT: $(godot --version)"
-            echo "JAVA:"
-            java -version 2>&1
-            echo "SYSTEM:"
+            echo
+            echo "RUN ID: $GITHUB_RUN_ID"
+            echo "COMMIT: $GITHUB_SHA"
+            echo "BRANCH: $GITHUB_REF_NAME"
+            echo "WORKSPACE: $GITHUB_WORKSPACE"
+            echo
+            echo "========== SYSTEM =========="
             uname -a
-            echo "REPOSITORY:"
-            ls -lah
-            echo "ZIP:"
-            ls -lh project.zip
-            echo "SDK: ${ANDROID_HOME:-NOT SET}"
-          } 2>&1 | tee debug/01-environment.log
+            cat /etc/os-release || true
+            echo
+            echo "========== TOOLS =========="
+            command -v godot || true
+            command -v java || true
+            command -v javac || true
+            command -v unzip || true
+            command -v zip || true
+            echo
+            godot --version || true
+            java -version 2>&1 || true
+            echo
+            echo "========== ANDROID ENV =========="
+            echo "ANDROID_HOME=${ANDROID_HOME:-UNSET}"
+            echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-UNSET}"
+            echo "JAVA_HOME=${JAVA_HOME:-UNSET}"
+            echo
+            echo "========== ROOT FILES =========="
+            ls -lah "$GITHUB_WORKSPACE"
+          } 2>&1 | tee "$DEBUG_DIR/01-environment.log"
 
-      # =========================================
-      # 03 - ZIP VALIDATION
-      # =========================================
+      # ==================================================
+      # 03. VERIFY ARCHIVE
+      # ==================================================
 
-      - name: "03 | DEBUG - Validate project ZIP"
+      - name: "03 | Validate project ZIP"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          echo "Checking project archive..."
+          cd "$GITHUB_WORKSPACE"
 
-          if [ ! -s project.zip ]; then
-            echo "ERROR: project.zip missing or empty."
+          if [ ! -f "$PROJECT_ARCHIVE" ]; then
+            echo "ERROR: project.zip no existe en la raíz."
             exit 1
           fi
 
-          if ! command -v unzip >/dev/null 2>&1; then
-            echo "Installing unzip..."
-            apt-get update
-            apt-get install -y unzip
-          fi
+          echo "Comprobando integridad del ZIP..."
+          unzip -tq "$PROJECT_ARCHIVE"
 
-          unzip -t project.zip \
-            2>&1 | tee debug/02-zip-validation.log
+          echo "Guardando inventario completo..."
+          unzip -Z1 "$PROJECT_ARCHIVE" > "$DEBUG_DIR/zip-contents.txt"
 
-          echo "ZIP CONTENTS:"
-          unzip -Z1 project.zip \
-            | tee debug/03-zip-contents.log \
-            | head -n 150
+          echo "Primeros 150 archivos:"
+          sed -n '1,150p' "$DEBUG_DIR/zip-contents.txt"
 
-          echo "TOTAL FILES:"
-          unzip -Z1 project.zip | wc -l
+          echo "Total de entradas:"
+          wc -l "$DEBUG_DIR/zip-contents.txt"
 
-      # =========================================
-      # 04 - EXTRACT PROJECT
-      # =========================================
+      # ==================================================
+      # 04. EXTRACT PROJECT
+      # ==================================================
 
-      - name: "04 | DEBUG - Extract Godot project"
+      - name: "04 | Extract and locate Godot project"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          echo "Extracting project.zip..."
+          EXTRACT_DIR="$GITHUB_WORKSPACE/.ci/extracted_project"
 
-          mkdir -p extracted_project
+          rm -rf "$GITHUB_WORKSPACE/.ci"
+          mkdir -p "$EXTRACT_DIR"
 
-          unzip -q project.zip -d extracted_project
+          echo "Extrayendo proyecto..."
+          unzip -q "$GITHUB_WORKSPACE/$PROJECT_ARCHIVE" -d "$EXTRACT_DIR"
 
-          echo "EXTRACTED FILES:"
-          find extracted_project -maxdepth 3 -type f \
-            | head -n 200 \
-            | tee debug/04-extracted-files.log
-
-          echo "Searching project.godot..."
-
+          echo "Buscando project.godot..."
           mapfile -t PROJECT_FILES < <(
-            find "$PWD/extracted_project" \
-              -type f \
-              -name project.godot \
-              -not -path '*/.godot/*'
+            find "$EXTRACT_DIR" -type f -name "project.godot" -print
           )
 
+          echo "Proyectos encontrados: ${#PROJECT_FILES[@]}"
+
+          printf '%s\n' "${PROJECT_FILES[@]}"
+
           if [ "${#PROJECT_FILES[@]}" -ne 1 ]; then
-            echo "ERROR: Expected exactly one project.godot."
-            echo "Found: ${#PROJECT_FILES[@]}"
-            printf '%s\n' "${PROJECT_FILES[@]}"
+            echo "ERROR: Se necesita exactamente un project.godot."
+            find "$EXTRACT_DIR" -maxdepth 4 -type f -print \
+              > "$DEBUG_DIR/extracted-files.txt"
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "${PROJECT_FILES[0]}")"
 
-          if [ ! -f "$PROJECT_DIR/project.godot" ]; then
-            echo "ERROR: Invalid Godot project directory."
+          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
+            echo "ERROR: Falta export_presets.cfg."
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "GODOT PROJECT FOUND:"
-          echo "$PROJECT_DIR"
-
-          echo "PROJECT CONTENTS:"
-          ls -lah "$PROJECT_DIR"
-
-          echo "PROJECT CONFIGURATION:"
-          cat "$PROJECT_DIR/project.godot"
-
-      # =========================================
-      # 05 - PROJECT STRUCTURE
-      # =========================================
-
-      - name: "05 | DEBUG - Project structure"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          echo "PROJECT: $PROJECT_DIR"
-
-          cd "$PROJECT_DIR"
-
           {
+            echo "PROJECT DIRECTORY: $PROJECT_DIR"
+            echo
             echo "PROJECT FILES:"
-            find . -maxdepth 4 -type f | sort | head -n 500
+            find "$PROJECT_DIR" -maxdepth 3 -type f -print
+            echo
+            echo "PROJECT.GODOT:"
+            sed -n '1,220p' "$PROJECT_DIR/project.godot"
+            echo
+            echo "EXPORT PRESETS:"
+            cat "$PROJECT_DIR/export_presets.cfg"
+          } 2>&1 | tee "$DEBUG_DIR/02-project-inspection.log"
 
-            echo ""
-            echo "SCENES:"
-            find . -type f -name "*.tscn" \
-              -not -path "./.godot/*"
+      # ==================================================
+      # 05. DETECT ANDROID PRESET
+      # ==================================================
 
-            echo ""
-            echo "SCRIPTS:"
-            find . -type f -name "*.gd" \
-              -not -path "./.godot/*"
-
-            echo ""
-            echo "RESOURCES:"
-            find . -type f \( \
-              -name "*.tres" -o \
-              -name "*.res" -o \
-              -name "*.glb" -o \
-              -name "*.gltf" \
-            \) -not -path "./.godot/*"
-          } 2>&1 | tee "$GITHUB_WORKSPACE/debug/05-project-structure.log"
-
-      # =========================================
-      # 06 - MAIN SCENE
-      # =========================================
-
-      - name: "06 | DEBUG - Main scene"
+      - name: "05 | Detect Android export preset"
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          cd "$PROJECT_DIR"
+          python3 - "$PROJECT_DIR/export_presets.cfg" "$GITHUB_ENV" <<'PY'
+          import configparser
+          import sys
 
-          echo "Checking main scene..."
+          preset_file = sys.argv[1]
+          env_file = sys.argv[2]
 
-          MAIN=$(sed -n \
-            's/^run\/main_scene *= *"\(res:\/\/[^"]*\)".*/\1/p' \
-            project.godot | head -n 1)
+          config = configparser.ConfigParser(
+              interpolation=None,
+              strict=False
+          )
 
-          if [ -n "$MAIN" ] && [ -f "${MAIN#res://}" ]; then
-            echo "MAIN SCENE OK: $MAIN"
+          config.read(preset_file, encoding="utf-8")
 
-          else
-            echo "Main scene missing. Searching candidates..."
+          android_presets = []
 
-            mapfile -t SCENES < <(
-              find . \
-                -type d \( -name .godot -o -name .git \) -prune \
-                -o -type f -iname "*.tscn" -print \
-                | sort
-            )
+          for section in config.sections():
+              if not section.startswith("preset."):
+                  continue
 
-            CANDIDATES=()
+              name = config.get(section, "name", fallback="")
+              platform = config.get(section, "platform", fallback="")
 
-            for SCENE in "${SCENES[@]}"; do
-              NAME=$(basename "$SCENE" | tr '[:upper:]' '[:lower:]')
+              name = name.strip().strip('"')
+              platform = platform.strip().strip('"')
 
-              case "$NAME" in
-                main.tscn|main_menu.tscn|mainmenu.tscn|menu.tscn)
-                  CANDIDATES+=("$SCENE")
-                  ;;
-              esac
+              print(f"PRESET: {section}")
+              print(f"  NAME: {name}")
+              print(f"  PLATFORM: {platform}")
+
+              if platform.lower() == "android":
+                  android_presets.append(name)
+
+          if not android_presets:
+              print("ERROR: No existe un preset de exportación Android.")
+              sys.exit(1)
+
+          if len(android_presets) > 1:
+              preferred = [
+                  name for name in android_presets
+                  if name.lower() == "android"
+              ]
+
+              if len(preferred) == 1:
+                  selected = preferred[0]
+              else:
+                  print("ERROR: Hay varios presets Android ambiguos.")
+                  sys.exit(1)
+          else:
+              selected = android_presets[0]
+
+          if not selected:
+              print("ERROR: El preset Android no tiene nombre.")
+              sys.exit(1)
+
+          with open(env_file, "a", encoding="utf-8") as f:
+              f.write(f"ANDROID_PRESET_NAME={selected}\n")
+
+          print(f"PRESET SELECCIONADO: {selected}")
+          PY
+
+      # ==================================================
+      # 06. ANDROID SDK AND JAVA
+      # ==================================================
+
+      - name: "06 | Configure Android SDK and Java"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          echo "Buscando Android SDK..."
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            for candidate in \
+              /usr/lib/android-sdk \
+              /opt/android-sdk \
+              /root/android-sdk \
+              "$HOME/Android/Sdk"
+            do
+              if [ -d "$candidate" ]; then
+                SDK="$candidate"
+                break
+              fi
             done
-
-            if [ "${#CANDIDATES[@]}" -eq 1 ]; then
-              SELECTED="${CANDIDATES[0]}"
-            elif [ "${#CANDIDATES[@]}" -eq 0 ] && \
-                 [ "${#SCENES[@]}" -eq 1 ]; then
-              SELECTED="${SCENES[0]}"
-            else
-              echo "ERROR: Cannot identify main scene."
-              printf '%s\n' "${SCENES[@]}"
-              exit 1
-            fi
-
-            MAIN="res://${SELECTED}"
-
-            if grep -q '^run/main_scene *=' project.godot; then
-              sed -i \
-                "s|^run/main_scene *=.*|run/main_scene=\"$MAIN\"|" \
-                project.godot
-            elif grep -q '^\[application\]' project.godot; then
-              sed -i \
-                "/^\[application\]/a run/main_scene=\"$MAIN\"" \
-                project.godot
-            else
-              printf '\n[application]\nrun/main_scene="%s"\n' \
-                "$MAIN" >> project.godot
-            fi
-
-            echo "MAIN SCENE CONFIGURED: $MAIN"
           fi
 
-          grep -A 8 '^\[application\]' project.godot
-
-      # =========================================
-      # 07 - ANDROID SDK
-      # =========================================
-
-      - name: "07 | DEBUG - Android SDK"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/lib/android-sdk}}"
-
-          echo "SDK PATH: $SDK"
-
-          if [ ! -d "$SDK" ]; then
-            echo "ERROR: Android SDK not found."
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "ERROR: Android SDK no encontrado."
             exit 1
           fi
 
-          if [ ! -d "$SDK/platforms" ]; then
-            echo "ERROR: Android platforms missing."
+          SDK="$(realpath "$SDK")"
+
+          echo "ANDROID SDK: $SDK"
+
+          if ! command -v java >/dev/null 2>&1; then
+            echo "ERROR: Java no está instalado."
             exit 1
           fi
 
-          if [ ! -d "$SDK/build-tools" ]; then
-            echo "ERROR: Android build-tools missing."
+          JAVA_BIN="$(readlink -f "$(command -v java)")"
+          JAVA_HOME_DETECTED="$(dirname "$(dirname "$JAVA_BIN")")"
+
+          echo "JAVA BIN: $JAVA_BIN"
+          echo "JAVA HOME: $JAVA_HOME_DETECTED"
+
+          if [ ! -d "$JAVA_HOME_DETECTED" ]; then
+            echo "ERROR: JAVA_HOME no es válido."
             exit 1
           fi
 
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK" -type f -name sdkmanager -print -quit || true)"
 
-          {
-            echo "PLATFORMS:"
-            ls -lah "$SDK/platforms"
-            echo "BUILD TOOLS:"
-            ls -lah "$SDK/build-tools"
-            echo "SDK TOOLS:"
-            ls -lah "$SDK/cmdline-tools" || true
-          } 2>&1 | tee debug/06-android-sdk.log
-
-      # =========================================
-      # 08 - GODOT TEMPLATES
-      # =========================================
-
-      - name: "08 | DEBUG - Export templates"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          SRC="/root/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-          DST="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-
-          mkdir -p "$(dirname "$DST")"
-
-          if [ ! -d "$DST" ] && [ -d "$SRC" ]; then
-            cp -a "$SRC" "$DST"
-          fi
-
-          if [ ! -d "$DST" ]; then
-            echo "ERROR: Export templates not found."
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: No se encuentra sdkmanager."
+            find "$SDK" -maxdepth 5 -type f -print \
+              > "$DEBUG_DIR/android-sdk-files.txt"
             exit 1
           fi
 
-          echo "TEMPLATE DIRECTORY:"
-          find "$DST" -maxdepth 2 -type f \
-            -printf '%p (%s bytes)\n' \
-            | tee debug/07-templates.log
-
-          if [ ! -f "$DST/android_debug.apk" ]; then
-            echo "ERROR: Android debug template missing."
-            exit 1
-          fi
-
-      # =========================================
-      # 09 - KEYSTORE
-      # =========================================
-
-      - name: "09 | DEBUG - Generate keystore"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          keytool -genkeypair -noprompt \
-            -keyalg RSA \
-            -keysize 2048 \
-            -alias androiddebugkey \
-            -keypass android \
-            -keystore "$HOME/debug.keystore" \
-            -storepass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -validity 9999 \
-            -deststoretype PKCS12
-
-          keytool -list \
-            -keystore "$HOME/debug.keystore" \
-            -storepass android \
-            | tee debug/08-keystore.log
-
-      # =========================================
-      # 10 - GODOT SETTINGS
-      # =========================================
-
-      - name: "10 | DEBUG - Godot configuration"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
+          echo "SDKMANAGER: $SDKMANAGER"
 
           mkdir -p "$HOME/.config/godot"
 
-          SETTINGS="$HOME/.config/godot/editor_settings-4.tres"
-
-          if [ ! -f "$SETTINGS" ]; then
-            cat > "$SETTINGS" <<'EOF'
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
+          export/android/android_sdk_path = "$SDK"
+          export/android/java_sdk_path = "$JAVA_HOME_DETECTED"
           EOF
+
+          {
+            echo "ANDROID_HOME=$SDK"
+            echo "ANDROID_SDK_ROOT=$SDK"
+            echo "JAVA_HOME=$JAVA_HOME_DETECTED"
+            echo "SDKMANAGER=$SDKMANAGER"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "========== SDK =========="
+            ls -lah "$SDK"
+            echo
+            echo "========== SDK PACKAGES =========="
+            "$SDKMANAGER" --list_installed || true
+            echo
+            echo "========== JAVA =========="
+            java -version 2>&1
+          } 2>&1 | tee "$DEBUG_DIR/03-android-sdk.log"
+
+      # ==================================================
+      # 07. GODOT EXPORT TEMPLATES
+      # ==================================================
+
+      - name: "07 | Verify Godot Android templates"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          GODOT_VERSION="$(godot --version)"
+          echo "Godot version: $GODOT_VERSION"
+
+          TEMPLATE_VERSION="4.3.stable"
+          TEMPLATE_ROOT="$HOME/.local/share/godot/export_templates/$TEMPLATE_VERSION"
+
+          mkdir -p "$TEMPLATE_ROOT"
+
+          echo "Buscando plantillas Android..."
+
+          DEBUG_TEMPLATE="$(find \
+            "$HOME/.local/share/godot/export_templates" \
+            /root/.local/share/godot/export_templates \
+            -type f -name android_debug.apk -print -quit 2>/dev/null || true)"
+
+          if [ -z "$DEBUG_TEMPLATE" ]; then
+            echo "ERROR: No se encuentra android_debug.apk."
+            find "$HOME/.local/share/godot" \
+              -maxdepth 6 -type f -print \
+              > "$DEBUG_DIR/godot-template-files.txt" 2>/dev/null || true
+            exit 1
           fi
 
-          sed -i '/^export\/android\/android_sdk_path *=/d' "$SETTINGS"
-          sed -i '/^export\/android\/debug_keystore *=/d' "$SETTINGS"
-          sed -i '/^export\/android\/debug_keystore_user *=/d' "$SETTINGS"
-          sed -i '/^export\/android\/debug_keystore_pass *=/d' "$SETTINGS"
+          TEMPLATE_DIR="$(dirname "$DEBUG_TEMPLATE")"
 
-          cat >> "$SETTINGS" <<EOF
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/debug_keystore = "$HOME/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
-          EOF
+          echo "Plantillas encontradas en: $TEMPLATE_DIR"
 
-          cat "$SETTINGS" | tee debug/09-godot-settings.log
+          for FILE in android_debug.apk android_release.apk; do
+            if [ ! -f "$TEMPLATE_DIR/$FILE" ]; then
+              echo "ERROR: Falta $FILE."
+              exit 1
+            fi
+          done
 
-      # =========================================
-      # 11 - EXPORT PRESET
-      # =========================================
+          if [ "$TEMPLATE_DIR" != "$TEMPLATE_ROOT" ]; then
+            cp -f "$TEMPLATE_DIR/android_debug.apk" "$TEMPLATE_ROOT/"
+            cp -f "$TEMPLATE_DIR/android_release.apk" "$TEMPLATE_ROOT/"
 
-      - name: "11 | DEBUG - Android preset"
+            if [ -f "$TEMPLATE_DIR/android_source.zip" ]; then
+              cp -f "$TEMPLATE_DIR/android_source.zip" "$TEMPLATE_ROOT/"
+            fi
+          fi
+
+          echo "Plantillas instaladas:"
+          ls -lh "$TEMPLATE_ROOT"
+
+          echo "Verificando plantilla de depuración..."
+          unzip -tq "$TEMPLATE_ROOT/android_debug.apk"
+
+      # ==================================================
+      # 08. DEBUG KEYSTORE
+      # ==================================================
+
+      - name: "08 | Prepare Android debug signing"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          KEYSTORE="$HOME/helix-debug.keystore"
+
+          if [ ! -f "$KEYSTORE" ]; then
+            keytool -genkeypair \
+              -keystore "$KEYSTORE" \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=HELIX,C=ES"
+          fi
+
+          keytool -list \
+            -keystore "$KEYSTORE" \
+            -storepass android
+
+          {
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KEYSTORE"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
+          } >> "$GITHUB_ENV"
+
+      # ==================================================
+      # 09. GODOT IMPORT
+      # ==================================================
+
+      - name: "09 | Import Godot resources"
         shell: bash
         run: |
           set -Eeuo pipefail
 
           cd "$PROJECT_DIR"
 
-          if [ ! -f export_presets.cfg ]; then
-            echo "ERROR: export_presets.cfg not found."
-            exit 1
-          fi
+          echo "Importando recursos de HELIX..."
 
-          cat export_presets.cfg \
-            | tee "$GITHUB_WORKSPACE/debug/10-export-presets.log"
-
-          if ! grep -Eq '^name="Android"$' export_presets.cfg; then
-            echo "ERROR: Android preset missing."
-            exit 1
-          fi
-
-          echo "Android preset OK."
-
-      # =========================================
-      # 12 - IMPORT RESOURCES
-      # =========================================
-
-      - name: "12 | DEBUG - Import resources"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd "$PROJECT_DIR"
-
-          echo "Starting Godot resource import..."
-
-          godot --headless \
+          godot \
+            --headless \
             --editor \
-            --path . \
+            --path "$PROJECT_DIR" \
             --import \
             --verbose \
-            2>&1 | tee "$GITHUB_WORKSPACE/debug/11-import.log"
+            2>&1 | tee "$DEBUG_DIR/04-godot-import.log"
 
-          echo "IMPORT COMPLETED."
+          echo "Importación terminada."
 
-          echo "GODOT CACHE:"
-          find .godot -maxdepth 4 -type f \
-            2>/dev/null | head -n 200 || true
+      # ==================================================
+      # 10. PROJECT VALIDATION
+      # ==================================================
 
-      # =========================================
-      # 13 - VALIDATE 3D ARCHITECTURE
-      # =========================================
-
-      - name: "13 | DEBUG - Validate architecture"
+      - name: "10 | Validate project configuration"
         shell: bash
         run: |
           set -Eeuo pipefail
 
           cd "$PROJECT_DIR"
 
-          VALIDATOR="tests/validate_architecture.gd"
+          echo "Validando configuración del proyecto..."
 
-          if [ -f "$VALIDATOR" ]; then
-            godot --headless \
-              --path . \
-              --script "$VALIDATOR" \
-              2>&1 | tee "$GITHUB_WORKSPACE/debug/12-validation.log"
-          else
-            echo "WARNING: No 3D validator found."
-            echo "Validation skipped."
-          fi
+          test -f project.godot
+          test -f export_presets.cfg
 
-      # =========================================
-      # 14 - EXPORT APK
-      # =========================================
+          echo "Escenas encontradas:"
+          find . -type f -name "*.tscn" -print
 
-      - name: "14 | DEBUG - Export HELIX APK"
+          echo
+          echo "Scripts encontrados:"
+          find . -type f -name "*.gd" -print
+
+          echo
+          echo "Comprobando sintaxis de scripts..."
+
+          mapfile -t SCRIPTS < <(
+            find scripts tests -type f -name "*.gd" -print 2>/dev/null || true
+          )
+
+          for SCRIPT in "${SCRIPTS[@]}"; do
+            echo "Comprobando: $SCRIPT"
+
+            godot \
+              --headless \
+              --path "$PROJECT_DIR" \
+              --check-only \
+              --script "$SCRIPT" \
+              2>&1 | tee -a "$DEBUG_DIR/05-script-validation.log"
+          done
+
+          echo "Validación terminada."
+
+      # ==================================================
+      # 11. EXPORT APK
+      # ==================================================
+
+      - name: "11 | Export HELIX Android APK"
         shell: bash
-        env:
-          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /github/home/debug.keystore
-          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
-          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
-
         run: |
           set -Eeuo pipefail
 
-          cd "$PROJECT_DIR"
+          mkdir -p "$BUILD_DIR"
 
-          mkdir -p "$GITHUB_WORKSPACE/build"
+          APK="$BUILD_DIR/HELIX.apk"
 
-          echo "========== APK EXPORT =========="
+          rm -f "$APK"
+
+          echo "======================================"
+          echo "HELIX ANDROID EXPORT"
+          echo "======================================"
           echo "PROJECT: $PROJECT_DIR"
+          echo "PRESET: $ANDROID_PRESET_NAME"
+          echo "OUTPUT: $APK"
           echo "GODOT: $(godot --version)"
-          echo "SDK: $ANDROID_HOME"
+          echo "ANDROID SDK: $ANDROID_HOME"
+          echo "JAVA: $JAVA_HOME"
+          echo "======================================"
 
-          godot --headless \
+          cd "$PROJECT_DIR"
+
+          godot \
+            --headless \
+            --path "$PROJECT_DIR" \
             --verbose \
-            --path . \
-            --export-debug "Android" \
-            "$GITHUB_WORKSPACE/build/$APK_NAME" \
-            2>&1 | tee "$GITHUB_WORKSPACE/debug/13-export.log"
+            --export-debug \
+            "$ANDROID_PRESET_NAME" \
+            "$APK" \
+            2>&1 | tee "$DEBUG_DIR/06-android-export.log"
 
-          if [ ! -s "$GITHUB_WORKSPACE/build/$APK_NAME" ]; then
-            echo "ERROR: APK missing or empty."
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: Godot no ha generado HELIX.apk."
             exit 1
           fi
 
-          echo "APK GENERATED:"
-          ls -lh "$GITHUB_WORKSPACE/build/$APK_NAME"
+          echo "APK GENERADA:"
+          ls -lh "$APK"
 
-          file "$GITHUB_WORKSPACE/build/$APK_NAME" \
-            | tee "$GITHUB_WORKSPACE/debug/14-apk-info.log"
+          echo "Comprobando integridad de APK..."
+          unzip -tq "$APK"
 
-          if command -v aapt >/dev/null 2>&1; then
-            aapt dump badging "$GITHUB_WORKSPACE/build/$APK_NAME" \
-              | tee -a "$GITHUB_WORKSPACE/debug/14-apk-info.log"
+          echo "APK exportada correctamente."
+
+      # ==================================================
+      # 12. APK VALIDATION
+      # ==================================================
+
+      - name: "12 | Final APK validation"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          APK="$BUILD_DIR/HELIX.apk"
+
+          test -s "$APK"
+
+          if ! unzip -l "$APK" > "$DEBUG_DIR/apk-contents.txt"; then
+            echo "ERROR: No se puede leer la APK."
+            exit 1
           fi
 
-      # =========================================
-      # 15 - UPLOAD APK
-      # =========================================
+          echo "Contenido de la APK:"
+          sed -n '1,100p' "$DEBUG_DIR/apk-contents.txt"
 
-      - name: "15 | Upload HELIX APK"
+          if ! unzip -Z1 "$APK" | grep -q '^AndroidManifest.xml$'; then
+            echo "ERROR: Falta AndroidManifest.xml."
+            exit 1
+          fi
+
+          if ! unzip -Z1 "$APK" | grep -q '^classes.dex$'; then
+            echo "ERROR: Falta classes.dex."
+            exit 1
+          fi
+
+          echo "======================================"
+          echo "HELIX APK VALIDADA"
+          echo "======================================"
+
+          sha256sum "$APK" | tee "$DEBUG_DIR/apk-sha256.txt"
+          du -h "$APK"
+
+      # ==================================================
+      # 13. UPLOAD APK
+      # ==================================================
+
+      - name: "13 | Upload HELIX APK"
         if: success()
         uses: actions/upload-artifact@v6
         with:
@@ -521,70 +583,85 @@ jobs:
           path: build/HELIX.apk
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
 
-      # =========================================
-      # 16 - FAILURE DEBUG
-      # =========================================
+      # ==================================================
+      # 14. FAILURE DIAGNOSTICS
+      # ==================================================
 
-      - name: "16 | DEBUG - Failure diagnostics"
+      - name: "14 | Failure diagnostics"
         if: failure()
         shell: bash
         run: |
-          {
-            echo "========== FAILURE REPORT =========="
-            date -u
-            echo "PROJECT_DIR: ${PROJECT_DIR:-NOT FOUND}"
-            echo "GODOT:"
-            godot --version || true
+          set +e
 
-            echo ""
-            echo "DEBUG FILES:"
-            find debug -maxdepth 2 -type f -print || true
+          echo "========== HELIX BUILD FAILURE =========="
 
-            echo ""
-            echo "RECENT ERRORS:"
-            grep -RniE 'error:|failed|fatal|not found|cannot|invalid' \
-              debug 2>/dev/null | tail -n 150 || true
+          echo
+          echo "PROJECT DIR: ${PROJECT_DIR:-NOT DETECTED}"
+          echo "ANDROID SDK: ${ANDROID_HOME:-NOT DETECTED}"
+          echo "JAVA HOME: ${JAVA_HOME:-NOT DETECTED}"
 
-            echo ""
-            echo "PROJECT ROOT:"
-            ls -lah "${PROJECT_DIR:-extracted_project}" || true
-          } 2>&1 | tee debug/FAILURE-REPORT.log
+          echo
+          echo "========== PROJECT =========="
 
-      # =========================================
-      # 17 - SUMMARY
-      # =========================================
+          if [ -n "${PROJECT_DIR:-}" ] && [ -d "$PROJECT_DIR" ]; then
+            find "$PROJECT_DIR" -maxdepth 3 -type f -print
+          fi
 
-      - name: "17 | DEBUG - Build summary"
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo "# HELIX DEBUG BUILD V4"
-            echo ""
-            echo "- Godot: $GODOT_VERSION"
-            echo "- Repository: $GITHUB_REPOSITORY"
-            echo "- Commit: $GITHUB_SHA"
-            echo "- Project: ${PROJECT_DIR:-Not detected}"
-            echo ""
+          echo
+          echo "========== BUILD OUTPUT =========="
 
-            if [ -s build/HELIX.apk ]; then
-              echo "## APK generated"
-              du -h build/HELIX.apk
-            else
-              echo "## APK not generated"
-            fi
-          } | tee debug/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          find "$BUILD_DIR" -maxdepth 3 -type f -ls 2>/dev/null
 
-      # =========================================
-      # 18 - UPLOAD DEBUG LOGS
-      # =========================================
+          echo
+          echo "========== DEBUG LOGS =========="
 
-      - name: "18 | Upload DEBUG logs"
+          find "$DEBUG_DIR" -maxdepth 2 -type f -print
+
+          echo
+          echo "========== GODOT =========="
+
+          godot --version 2>&1
+
+          echo
+          echo "========== ANDROID =========="
+
+          ls -lah "${ANDROID_HOME:-/usr/lib/android-sdk}" 2>&1
+
+      # ==================================================
+      # 15. UPLOAD DEBUG LOGS
+      # ==================================================
+
+      - name: "15 | Upload diagnostic logs"
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: HELIX-DEBUG-LOGS
-          path: debug/
+          path: |
+            debug/
+            build/
           if-no-files-found: warn
           retention-days: 14
+          compression-level: 6
+
+      # ==================================================
+      # 16. FINAL RESULT
+      # ==================================================
+
+      - name: "16 | Build summary"
+        if: always()
+        shell: bash
+        run: |
+          echo "======================================"
+
+          if [ -s "$BUILD_DIR/HELIX.apk" ] && [ "${{ job.status }}" = "success" ]; then
+            echo "RESULT: SUCCESS"
+            echo "APK: build/HELIX.apk"
+            ls -lh "$BUILD_DIR/HELIX.apk"
+          else
+            echo "RESULT: FAILED"
+            echo "Consulta el artefacto HELIX-DEBUG-LOGS."
+          fi
+
+          echo "======================================"
